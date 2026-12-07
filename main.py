@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 import copy
+import time
 
 from sklearn.metrics import confusion_matrix, accuracy_score
 from sklearn.svm import SVC
@@ -113,20 +114,36 @@ def SMO(X, y, kernel, eps=1e-8, tau=1e-3, T=10e4, seed=42):
 
       # setting tiny alpha values to zero
       a[a < eps] = 0
+      b_old = b # update the bias using the two changed points
 
-      # update bias in step 8
-      sv = np.where(a > eps)[0]
-      b_values = []
+      b1 = (
+          b_old - Ei[i1]
+          - y[i1] * (a_i1_new - a_i1_old) * K[i1, i1]
+          - y[i2] * (a_i2_new - a_i2_old) * K[i1, i2]
+      )
 
-      for s in sv:
-        ayK = 0.0
-        for j in range(len(a)):
-          ayK += a[j] * y[j] * K[j,s]
-        b_values.append(y[s] - ayK)
+      b2 = (
+          b_old - Ei[i2]
+          - y[i1] * (a_i1_new - a_i1_old) * K[i1, i2]
+          - y[i2] * (a_i2_new - a_i2_old) * K[i2, i2]
+      )
 
-      if (len(b_values) > 0):
-        b = np.mean(b_values)
-        break
+      # to save the updated alpha values
+      a[i1] = a_i1_new
+      a[i2] = a_i2_new
+
+      # setting tiny alpha values to zero
+      a[a < eps] = 0
+
+      # choose the bias from the updated support vectors
+      if a[i1] > eps:
+          b = b1
+      elif a[i2] > eps:
+          b = b2
+      else:
+          b = (b1 + b2) / 2
+
+      break
             
 
     # record the objective and training progress
@@ -154,24 +171,26 @@ def SMO(X, y, kernel, eps=1e-8, tau=1e-3, T=10e4, seed=42):
 
   return a, b, iteration_history
 
-
-def getGridAndDecisionFunction(Xtr, Ytr, kernel, alpha, bias):
-
+def getGrid(Xtr):
   # get the max and min for the x value (1st column in each csv)
-  xmin = Xtr[:,0].min() - 1 # - 1 for the margin
-  xmax = Xtr[:,0].max() + 1 # + 1 for the margin
+    xmin = Xtr[:,0].min() - 1 # - 1 for the margin
+    xmax = Xtr[:,0].max() + 1 # + 1 for the margin
+  
+    # get the max and min for the y value (2nd column in each csv)
+    ymin = Xtr[:,1].min() - 1 # - 1 for the margin
+    ymax = Xtr[:,1].max() + 1 # + 1 for the margin
+  
+    # create grid from margins
+    xrange = np.linspace(xmin, xmax, 300) # create 300 points between xmin and xmax
+    yrange = np.linspace(ymin, ymax, 300) # create 300 points between ymin and ymax
+  
+    xx, yy = np.meshgrid(xrange, yrange) # this will be used for the contour
+  
+    grid = np.c_[xx.ravel(), yy.ravel()] # flatten the 2D into x,y values so we can use this for our decision function
 
-  # get the max and min for the y value (2nd column in each csv)
-  ymin = Xtr[:,1].min() - 1 # - 1 for the margin
-  ymax = Xtr[:,1].max() + 1 # + 1 for the margin
+    return xx, yy, grid
 
-  # create grid from margins
-  xrange = np.linspace(xmin, xmax, 300) # create 300 points between xmin and xmax
-  yrange = np.linspace(ymin, ymax, 300) # create 300 points between ymin and ymax
-
-  xx, yy = np.meshgrid(xrange, yrange) # this will be used for the contour
-
-  grid = np.c_[xx.ravel(), yy.ravel()] # flatten the 2D into x,y values so we can use this for our decision function
+def getDecisionFunction(grid, Xtr, Ytr, kernel, alpha, bias):
 
   # get the decision matrix over the grid
   decision_function = []
@@ -182,7 +201,7 @@ def getGridAndDecisionFunction(Xtr, Ytr, kernel, alpha, bias):
     fx += bias # add the bias after taking the sum of all the product values based on index and x for decision function
     decision_function.append(fx) # add decision function values to match the grid size
 
-  return xx, yy, np.array(decision_function)
+  return decision_function
 
 def getConfusionMatrixAndMargin(Xtr,Ytr,Xte,Yte, kernel, alpha, bias):
 
@@ -293,7 +312,7 @@ def mlp_train(X, y, H, eta=0.3, alpha=0.3, epochs=1000, seed = 42):
 
   y_targets = np.where(y==1,0.9,0.1) # fix labels this is what will be used for the rest of training
 
-  w_h = rng.uniform(-0.5, 0.5, (H,3)) # initialize hidden weight uniform include bias
+  w_h = rng.uniform(-0.5, 0.5, (H,X.shape[1]+1)) # initialize hidden weight uniform include bias
   w_o = rng.uniform(-0.5,0.5, H + 1) # initialie output weight uniform include bias (+1)
 
   dW1p = np.zeros_like(w_h) 
@@ -330,7 +349,7 @@ def mlp_train(X, y, H, eta=0.3, alpha=0.3, epochs=1000, seed = 42):
     # Get predictions from forward pass
 
     # include bias for X to do dot product against w_h and w_o
-    pred, _ = mlp_forward(X, w_h, w_o)
+    pred, _, _, _ = mlp_forward(X, w_h, w_o)
 
     sse = np.sum((y_targets - pred) **2)        # sse from 
 
@@ -357,12 +376,14 @@ def mlp_train(X, y, H, eta=0.3, alpha=0.3, epochs=1000, seed = 42):
   return final_weights, epoch_history
 
 def mlp_forward(X, w_h, w_o):
+  if X.ndim == 1:
+    X = X.reshape(1,-1) # allow for list to column_stack
   xa = np.column_stack((np.ones(len(X)),X))
   h = sigmoid(xa @ w_h.T)
   ha = np.column_stack((np.ones(len(h)),h))
   o = sigmoid(ha @ w_o.T)
 
-  return o, h
+  return o, h, xa, ha
 
 
 def gradient(X, y, w_h, w_o, eps=1e-5):
@@ -372,10 +393,7 @@ def gradient(X, y, w_h, w_o, eps=1e-5):
 
   # get deltas copied from mlp_train
 
-  xa = np.r_[1.0,x]
-  h = sigmoid(w_h @ xa)
-  ha = np.r_[1.0,h]
-  o = sigmoid(w_o @ ha)
+  o, h, _, _ = mlp_forward(X,w_h,w_o)
   
   d_o = o * (1 - o) * (t - o)                   #output delta
   d_h = h * (1 - h) * (w_o[1:] * d_o)      #hidden delta
@@ -383,17 +401,11 @@ def gradient(X, y, w_h, w_o, eps=1e-5):
   for i in range(w_o.shape[0]):
     o = w_o[i]
     w_o[i] = o + eps
-    xa = np.r_[1.0,x]
-    h = sigmoid(w_h @ xa)
-    ha = np.r_[1.0,h]
-    positive_eps_o = sigmoid(w_o @ ha)
+    positive_eps_o, _, _, ha = mlp_forward(X,w_h,w_o)
     positive_loss = 0.5 * (y - positive_eps_o) **2
 
     w_o[i] = o - eps
-    xa = np.r_[1.0,x]
-    h = sigmoid(w_h @ xa)
-    ha = np.r_[1.0,h]
-    negative_eps_o = sigmoid(w_o @ ha)
+    negative_eps_o, _, _, ha = mlp_forward(X,w_h,w_o)
     negative_loss = 0.5 * (y - negative_eps_o) **2
     w_o[i] = o
 
@@ -405,17 +417,11 @@ def gradient(X, y, w_h, w_o, eps=1e-5):
     for j in range(w_h.shape[1]):
       o = w_h[i,j]
       w_h[i,j] = o + eps
-      xa = np.r_[1.0,x]
-      h = sigmoid(w_h @ xa)
-      ha = np.r_[1.0,h]
-      positive_eps_o = sigmoid(w_o @ ha)
+      positive_eps_o, _, xa, _ = mlp_forward(X,w_h,w_o)
       positive_loss = 0.5 * ((y - positive_eps_o) **2)
 
       w_h[i,j] = o - eps
-      xa = np.r_[1.0,x]
-      h = sigmoid(w_h @ xa)
-      ha = np.r_[1.0,h]
-      negative_eps_o = sigmoid(w_o @ ha)
+      negative_eps_o, _, xa, _ = mlp_forward(X,w_h,w_o)
       negative_loss = 0.5 * ((y - negative_eps_o) **2)
       w_h[i,j] = o
 
@@ -522,77 +528,177 @@ if __name__ == "__main__":
 
   # Problem 1a. 2
 
-  w_h = np.array([[0.1,0.4,-0.2],[-0.3,0.2,0.5]])
-  w_o = np.array([0.2,0.6,-0.4])
-  x = np.asarray([1.0, 0])
-  t = np.asarray([1.0])
-  eta = 0.5
-  alpha = 0.0
+  # w_h = np.array([[0.1,0.4,-0.2],[-0.3,0.2,0.5]])
+  # w_o = np.array([0.2,0.6,-0.4])
+  # x = np.asarray([1.0, 0])
+  # t = np.asarray([1.0])
+  # eta = 0.5
+  # alpha = 0.0
 
-  gradient(x,t,w_h,w_o)
+  # gradient(x,t,w_h,w_o)
 
 
-  # Problem 1b. 1 - H = 2, 4, 8, 16
+  # # Problem 1b. 1 - H = 2, 4, 8, 16
 
-  h_vals = [2,4,8,16]
-  
-  for h in h_vals:
-    print(f"\nH = {h}")
-    weights, history = mlp_train(Xtr_XOR_stan, Ytr_XOR, h) # eta = 0.3, alpha = 0.3 epochs =1000 as default
-    misclass_Xte = []
-    misclass_Xtr = []
-    for x in range(len(history)):
-      errors = history[x]["error"]
-      misclass_Xtr.append(errors)
-      w_o = history[x]["output"]
-      w_h = history[x]["hidden"]
-      pred_Xtr, _ = mlp_forward(Xtr_XOR_stan,w_h,w_o)
+  # h_vals = [2,4,8,16]
+  # times = []
+  # for h in h_vals:
+  #   print(f"\nH = {h}")
+  #   start_time = time.perf_counter()
+  #   weights, history = mlp_train(Xtr_XOR_stan, Ytr_XOR, h) # eta = 0.3, alpha = 0.3 epochs =1000 as default
+  #   end_time = time.perf_counter()
+  #   times.append(end_time-start_time)
+  #   misclass_Xte = []
+  #   misclass_Xtr = []
+  #   for x in range(len(history)):
+  #     errors = history[x]["error"]
+  #     misclass_Xtr.append(errors)
+  #     w_o = history[x]["output"]
+  #     w_h = history[x]["hidden"]
+  #     pred_Xtr, _, _, _ = mlp_forward(Xtr_XOR_stan,w_h,w_o)
           
-      pred_Xte, _ = mlp_forward(Xte_XOR_stan,w_h,w_o)
-      preds_output = np.where(np.asarray(pred_Xte) > 0.5, 1, -1)
-      errors = np.mean(preds_output != Yte_XOR)
-      misclass_Xte.append(errors)
+  #     pred_Xte, _, _, _ = mlp_forward(Xte_XOR_stan,w_h,w_o)
+  #     preds_output = np.where(np.asarray(pred_Xte) > 0.5, 1, -1)
+  #     errors = np.mean(preds_output != Yte_XOR)
+  #     misclass_Xte.append(errors)
 
-    # call final weights to get confusion matrix for test and train
-    w_o, w_h = weights["output"], weights["hidden"]
-    pred_Xtr, _ = mlp_forward(Xtr_XOR_stan,w_h,w_o)      
-    pred_Xte, _ = mlp_forward(Xte_XOR_stan,w_h,w_o)
+  #   print(f"\nAverage Training Time across all H values = {np.mean(times)}")
 
-    pred_Ytr = np.where(np.asarray(pred_Xtr) > 0.5, 1, -1)
-    pred_Yte = np.where(np.asarray(pred_Xte) > 0.5, 1, -1)
+  #   # call final weights to get confusion matrix for test and train
+  #   w_o, w_h = weights["output"], weights["hidden"]
+  #   pred_Xtr, _, _, _ = mlp_forward(Xtr_XOR_stan,w_h,w_o)      
+  #   pred_Xte, _, _, _ = mlp_forward(Xte_XOR_stan,w_h,w_o)
 
-    Xtr_confusion = confusion_matrix(Ytr_XOR, pred_Ytr, labels=[-1, 1])
-    Xte_confusion = confusion_matrix(Yte_XOR, pred_Yte, labels=[-1, 1])
+  #   pred_Ytr = np.where(np.asarray(pred_Xtr) > 0.5, 1, -1)
+  #   pred_Yte = np.where(np.asarray(pred_Xte) > 0.5, 1, -1)
 
-    print("\nTrain Confusion Matrix")
-    print(Xtr_confusion)
+  #   Xtr_confusion = confusion_matrix(Ytr_XOR, pred_Ytr, labels=[-1, 1])
+  #   Xte_confusion = confusion_matrix(Yte_XOR, pred_Yte, labels=[-1, 1])
 
-    print("\nTest Confusion Matrix")
-    print(Xte_confusion)
+  #   print("\nTrain Confusion Matrix")
+  #   print(Xtr_confusion)
 
-    plt.figure(figsize=(10, 5))
-    plt.plot(misclass_Xtr, label='Train Misclassifications')
-    plt.plot(misclass_Xte, label='Test Misclassifications')
-    plt.xlabel('Epoch')
-    plt.ylabel('Misclassifications')
-    plt.title('Train vs Test Misclassifactions')
-    plt.legend()
-    plt.grid()
-    plt.savefig(f"Train_vs_Test_H={h}.png")
-    plt.close() 
+  #   print("\nTest Confusion Matrix")
+  #   print(Xte_confusion)
 
-  # Problem 1b. 2 - repeat H with different seeds
+  #   plt.figure(figsize=(10, 5))
+  #   plt.plot(misclass_Xtr, label='Train Misclassifications')
+  #   plt.plot(misclass_Xte, label='Test Misclassifications')
+  #   plt.xlabel('Epoch')
+  #   plt.ylabel('Misclassifications')
+  #   plt.title('Train vs Test Misclassifactions')
+  #   plt.legend()
+  #   plt.grid()
+  #   plt.savefig(f"Train_vs_Test_H={h}.png")
+  #   plt.close() 
 
-  seeds = 5
-  for seed in range(seeds):
-    weights, history = mlp_train(Xtr_XOR_stan, Ytr_XOR, 2, 0.3, 0.3, 1000,seed=seed)
-    w_o, w_h = weights["output"], weights["hidden"]
-    pred_Xte, _ = mlp_forward(Xte_XOR_stan,w_h,w_o)
-    preds = np.where(np.asarray(pred_Xte) > 0.5, 1, -1)
-    misclass = np.mean(preds != Yte_XOR)
-    print(f"Random seed = {seed} Accuracy = {(1-misclass)*100}") 
+  # # Problem 1b. 2 - repeat H with different seeds
+
+  # seeds = 5
+  # for seed in range(seeds):
+  #   weights, history = mlp_train(Xtr_XOR_stan, Ytr_XOR, 2, 0.3, 0.3, 1000,seed=seed)
+  #   w_o, w_h = weights["output"], weights["hidden"]
+  #   pred_Xte, _, _, _ = mlp_forward(Xte_XOR_stan,w_h,w_o)
+  #   preds = np.where(np.asarray(pred_Xte) > 0.5, 1, -1)
+  #   misclass = np.mean(preds != Yte_XOR)
+  #   print(f"Random seed = {seed} Accuracy = {(1-misclass)*100}") 
 
   # Problem 2
+
+
+
+
+  # Problem 3c.
+
+  rng = np.random.default_rng(42)
+
+  Xtr_noise = rng.uniform(-1,1,size=(len(Xtr_R),8))
+  Xte_noise = rng.uniform(-1,1,size=(len(Xte_R),8))
+
+  Xtr = np.column_stack((Xtr_noise,Xtr_R))
+  Xte = np.column_stack((Xte_noise,Xte_R))
+
+  mean = np.mean(Xtr, axis=0)
+  std = np.std(Xtr, axis=0)
+
+  std[std==0] = 1
+
+  Xtr_noise_stan = (Xtr - mean) / std
+  Xte_noise_stan = (Xte - mean) / std
+
+  print("\nMLP H=8 10 inputs")
+
+  start_time = time.perf_counter()
+  weights, history = mlp_train(Xtr_noise_stan,Ytr_R,8)
+  end_time = time.perf_counter()
+
+  print(f"Train Time = {end_time-start_time}")
+
+  w_o, w_h = weights["output"], weights["hidden"]
+  o_Xtr, _, _, _ = mlp_forward(Xtr_noise_stan,w_h,w_o)      
+  o_Xte, _, _, _ = mlp_forward(Xte_noise_stan,w_h,w_o)
+
+  pred_Ytr = np.where(np.asarray(o_Xtr) > 0.5, 1, -1)
+  pred_Yte = np.where(np.asarray(o_Xte) > 0.5, 1, -1)
+  
+  Ytr_errors = np.mean(pred_Ytr != Ytr_R)
+  Yte_errors = np.mean(pred_Yte != Yte_R)
+
+  print(f"Train Accuracy = {(1 - Ytr_errors)*100}")
+  print(f"Test Accuracy = {(1 - Yte_errors)*100}\n")
+
+
+  start_time = time.perf_counter()
+  alpha, bias, history = SMO(Xtr_noise_stan,Ytr_R,kernel2)
+  end_time = time.perf_counter()
+  print(f"\nTrain Time for K2 10 inputs = {end_time-start_time}")
+
+  grid_noise = np.zeros(8)
+  grid_noise_stan = (grid_noise - mean[2:]) / std[2:] # standardize grid columns to add to grid
+
+  xx, yy, grid = getGrid(Xtr_noise_stan)
+  grid_noise = np.column_stack((grid,np.tile(grid_noise_stan, (len(grid),1)))) # column stack grid with noise to get decision function values
+
+  Xtr_fx = 0
+  for i in Xtr: 
+    for index, x in enumerate(Xtr):
+      Xtr_fx += alpha[index] * Ytr_R[index] * kernel2(x,i) # iterate through all Xtr values and append to the fx 
+    Xtr_fx += bias # add the bias after taking the sum of all the product values based on index and x for decision function
+    
+  Xte_fx = 0
+  for i in Xtr: 
+      for index, x in enumerate(Xtr):
+        Xte_fx += alpha[index] * Ytr_R[index] * kernel2(x,i) # iterate through all Xtr values and append to the fx 
+      Xte_fx += bias # add the bias after taking the sum of all the product values based on index and x for decision function
+  
+  pred_Xtr_fx = np.where(Xtr_fx >= 0, 1, -1)
+  acc_fx = np.mean(pred_Xtr_fx == Ytr_R) * 100
+  pred_fx = np.where(Xte_fx >= 0, 1, -1)
+  acc_fx = np.mean(pred_fx == Yte_R) * 100
+  print(f"Train Accuracy = {acc_fx}")
+  print(f"Test Accuracy = {acc_fx}\n")
+
+  Xtr_fx = getDecisionFunction(Xtr_noise_stan,Xtr_noise_stan,Ytr_R,kernel2,alpha,bias)
+
+  fig, axes = plt.subplots(1,2,figsize=(10,8))
+  axes[0].hist(
+    o_Xte.ravel(),
+    bins=20
+  )
+  axes[0].axvline(0.5,color="red",linestyle="--",label="Decision Threshold")
+  axes[0].set_title("Test MLP Outputs")
+  axes[0].set_xlabel("Output")
+  axes[0].set_ylabel("X")
+  axes[0].legend()
+
+  axes[1].hist(Xtr_fx, bins=20)
+  axes[1].axvline(0,color="red",linestyle="--",label="Decision Boundary")
+  axes[1].set_title("SMO Decision Values")
+  axes[1].set_xlabel("Decision Values")
+  axes[1].set_ylabel("X")
+  axes[1].legend()
+  plt.show()
+
 
 
 
