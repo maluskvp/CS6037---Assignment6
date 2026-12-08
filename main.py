@@ -114,34 +114,18 @@ def SMO(X, y, kernel, eps=1e-8, tau=1e-3, T=10e4, seed=42):
 
       # setting tiny alpha values to zero
       a[a < eps] = 0
-      b_old = b # update the bias using the two changed points
+      # update bias in step 8
+      sv = np.where(a > eps)[0]
+      b_values = []
 
-      b1 = (
-          b_old - Ei[i1]
-          - y[i1] * (a_i1_new - a_i1_old) * K[i1, i1]
-          - y[i2] * (a_i2_new - a_i2_old) * K[i1, i2]
-      )
+      for s in sv:
+        ayK = 0.0
+        for j in range(len(a)):
+          ayK += a[j] * y[j] * K[j,s]
+        b_values.append(y[s] - ayK)
 
-      b2 = (
-          b_old - Ei[i2]
-          - y[i1] * (a_i1_new - a_i1_old) * K[i1, i2]
-          - y[i2] * (a_i2_new - a_i2_old) * K[i2, i2]
-      )
-
-      # to save the updated alpha values
-      a[i1] = a_i1_new
-      a[i2] = a_i2_new
-
-      # setting tiny alpha values to zero
-      a[a < eps] = 0
-
-      # choose the bias from the updated support vectors
-      if a[i1] > eps:
-          b = b1
-      elif a[i2] > eps:
-          b = b2
-      else:
-          b = (b1 + b2) / 2
+      if (len(b_values) > 0):
+        b = np.mean(b_values)
 
       break
             
