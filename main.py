@@ -8,6 +8,7 @@ import copy
 import time
 
 from sklearn.metrics import confusion_matrix, accuracy_score
+from sklearn.model_selection import train_test_split
 from sklearn.svm import SVC
 
 seed = 42
@@ -179,24 +180,19 @@ def getDecisionFunction(grid, Xtr, Ytr, kernel, alpha, bias):
   # get the decision matrix over the grid
   decision_function = []
   for g in grid: 
-    fx = 0
+    fx = 0.0
     for index, x in enumerate(Xtr):
       fx += alpha[index] * Ytr[index] * kernel(x,g) # iterate through all Xtr values and append to the fx 
     fx += bias # add the bias after taking the sum of all the product values based on index and x for decision function
     decision_function.append(fx) # add decision function values to match the grid size
 
-  return decision_function
+  return np.asarray(decision_function)
 
 def getConfusionMatrixAndMargin(Xtr,Ytr,Xte,Yte, kernel, alpha, bias):
 
   # get decision function over Xtr
-  Xtr_fx = []
-  for i in Xtr: 
-    fx = 0
-    for index, x in enumerate(Xtr):
-      fx += alpha[index] * Ytr[index] * kernel(x,i) # iterate through all Xtr values and append to the fx 
-    fx += bias # add the bias after taking the sum of all the product values based on index and x for decision function
-    Xtr_fx.append(fx) # add decision function values to match the grid size
+
+  Xtr_fx = getDecisionFunction(Xtr,Xtr,Ytr,kernel,alpha,bias)
 
   Ytr_predictions = []
   for x in Xtr_fx:
@@ -206,13 +202,7 @@ def getConfusionMatrixAndMargin(Xtr,Ytr,Xte,Yte, kernel, alpha, bias):
       Ytr_predictions.append(-1) # predict -1 otherwise
 
   # Repeat for Xte
-  Xte_fx = []
-  for i in Xte: 
-    fx = 0
-    for index, x in enumerate(Xtr):
-      fx += alpha[index] * Ytr[index] * kernel(x,i) # iterate through all Xte values and append to the fx 
-    fx += bias # add the bias after taking the sum of all the product values based on index and x for decision function
-    Xte_fx.append(fx) # add decision function values to match the grid size
+  Xte_fx = getDecisionFunction(Xte,Xtr,Ytr,kernel,alpha,bias)
 
   Yte_predictions = []
   for x in Xte_fx:
@@ -230,8 +220,8 @@ def getConfusionMatrixAndMargin(Xtr,Ytr,Xte,Yte, kernel, alpha, bias):
   print("\nTest Confusion Matrix")
   print(Xte_confusion)
 
-  print("\nTraining Accuracy = ", accuracy_score(Ytr,Ytr_predictions))
-  print("Test Accuracy = ", accuracy_score(Yte, Yte_predictions))
+  print("\nTraining Accuracy = ", accuracy_score(Ytr,Ytr_predictions)*100)
+  print("Test Accuracy = ", accuracy_score(Yte, Yte_predictions)*100)
 
   # first get ||w||^2
 
@@ -358,6 +348,90 @@ def mlp_train(X, y, H, eta=0.3, alpha=0.3, epochs=1000, seed = 42):
   }
     
   return final_weights, epoch_history
+
+def mlp_train_overfitting_early_stopping(Xtr,Xval,Ytr,Yval, H, eta=0.3,alpha=0.3,epochs=3000,seed=42):
+  epoch_history = []
+  best_weights = {}
+  
+  rng = np.random.default_rng(seed)
+
+  ytr_targets = np.where(Ytr==1,0.9,0.1) # fix labels this is what will be used for the rest of training
+  yval_targets = np.where(Yval==1,0.9,0.1)
+
+  w_h = rng.uniform(-0.5, 0.5, (H,Xtr.shape[1]+1)) # initialize hidden weight uniform include bias
+  w_o = rng.uniform(-0.5,0.5, H + 1) # initialie output weight uniform include bias (+1)
+
+  dW1p = np.zeros_like(w_h) 
+  dW2p = np.zeros_like(w_o)
+
+
+  examples = Xtr.shape[0]
+  best_val_score = 1e10
+  best_epoch = 0
+
+  for e in range(epochs):
+    shuffled_examples = rng.permutation(examples)
+    # Backprop from lecture slide
+    for i in shuffled_examples:
+      x = Xtr[i]                                      # get x from shuffled index
+      t = ytr_targets[i]                              # get t from y_targets and shuffled index
+
+      xa = np.r_[1.0,x]
+      h = sigmoid(w_h @ xa)
+      ha = np.r_[1.0,h]
+      o = sigmoid(w_o @ ha)
+      
+      d_o = o * (1 - o) * (t - o)                   #output delta
+      d_h = h * (1 - h) * (w_o[1:] * d_o)      #hidden delta
+
+      dW2 = eta * np.outer(d_o, ha) + alpha * dW2p  #momentum term
+      dW2 = np.asarray(dW2).reshape(-1)
+      dW1 = eta * np.outer(d_h, xa) + alpha * dW1p
+
+      w_o += dW2
+      w_h += dW1
+
+      dW1p = dW1
+      dW2p = dW2
+
+    # Get predictions from forward pass
+
+    # include bias for X to do dot product against w_h and w_o
+    Xtr_pred, _, _, _ = mlp_forward(Xtr, w_h, w_o)
+    Xval_pred, _, _, _ = mlp_forward(Xval,w_h,w_o)
+
+    Xtr_sse = np.sum((ytr_targets - Xtr_pred) **2)        
+    Xval_sse = np.sum((yval_targets - Xval_pred) **2)        
+
+    if(Xval_sse < best_val_score):
+      best_val_score = Xval_sse
+      best_epoch = e + 1
+      best_weights = {
+        "hidden": w_h,
+        "output": w_o
+      }
+    preds_output = np.where(Xtr_pred > 0.5, 1, -1)
+
+    errors = np.mean(preds_output != Ytr)
+
+    w_o_copy = copy.deepcopy(w_o)
+    w_h_copy = copy.deepcopy(w_h)
+
+    epoch_history.append({
+      "epoch": e,
+      "Xtr_sse": Xtr_sse,
+      "Xval_sse": Xval_sse,
+      "error": errors,
+      "hidden": w_h_copy,
+      "output": w_o_copy
+    })
+
+  final_weights = {
+    "hidden":w_h,
+    "output":w_o
+  }
+    
+  return final_weights, epoch_history, best_epoch, best_weights
 
 def mlp_forward(X, w_h, w_o):
   if X.ndim == 1:
@@ -524,68 +598,112 @@ if __name__ == "__main__":
 
   # # Problem 1b. 1 - H = 2, 4, 8, 16
 
-  # h_vals = [2,4,8,16]
-  # times = []
-  # for h in h_vals:
-  #   print(f"\nH = {h}")
-  #   start_time = time.perf_counter()
-  #   weights, history = mlp_train(Xtr_XOR_stan, Ytr_XOR, h) # eta = 0.3, alpha = 0.3 epochs =1000 as default
-  #   end_time = time.perf_counter()
-  #   times.append(end_time-start_time)
-  #   misclass_Xte = []
-  #   misclass_Xtr = []
-  #   for x in range(len(history)):
-  #     errors = history[x]["error"]
-  #     misclass_Xtr.append(errors)
-  #     w_o = history[x]["output"]
-  #     w_h = history[x]["hidden"]
-  #     pred_Xtr, _, _, _ = mlp_forward(Xtr_XOR_stan,w_h,w_o)
+  h_vals = [2,4,8,16]
+  times = []
+  for h in h_vals:
+    print(f"\nH = {h}")
+    start_time = time.perf_counter()
+    weights, history = mlp_train(Xtr_XOR_stan, Ytr_XOR, h) # eta = 0.3, alpha = 0.3 epochs =1000 as default
+    end_time = time.perf_counter()
+    times.append(end_time-start_time)
+    misclass_Xte = []
+    misclass_Xtr = []
+    for x in range(len(history)):
+      errors = history[x]["error"]
+      misclass_Xtr.append(errors)
+      w_o = history[x]["output"]
+      w_h = history[x]["hidden"]
+      pred_Xtr, _, _, _ = mlp_forward(Xtr_XOR_stan,w_h,w_o)
           
-  #     pred_Xte, _, _, _ = mlp_forward(Xte_XOR_stan,w_h,w_o)
-  #     preds_output = np.where(np.asarray(pred_Xte) > 0.5, 1, -1)
-  #     errors = np.mean(preds_output != Yte_XOR)
-  #     misclass_Xte.append(errors)
+      pred_Xte, _, _, _ = mlp_forward(Xte_XOR_stan,w_h,w_o)
+      preds_output = np.where(np.asarray(pred_Xte) > 0.5, 1, -1)
+      errors = np.mean(preds_output != Yte_XOR)
+      misclass_Xte.append(errors)
 
-  #   print(f"\nAverage Training Time across all H values = {np.mean(times)}")
+    print(f"\nAverage Training Time across all H values = {np.mean(times)}")
 
-  #   # call final weights to get confusion matrix for test and train
-  #   w_o, w_h = weights["output"], weights["hidden"]
-  #   pred_Xtr, _, _, _ = mlp_forward(Xtr_XOR_stan,w_h,w_o)      
-  #   pred_Xte, _, _, _ = mlp_forward(Xte_XOR_stan,w_h,w_o)
+    # call final weights to get confusion matrix for test and train
+    w_o, w_h = weights["output"], weights["hidden"]
+    pred_Xtr, _, _, _ = mlp_forward(Xtr_XOR_stan,w_h,w_o)      
+    pred_Xte, _, _, _ = mlp_forward(Xte_XOR_stan,w_h,w_o)
 
-  #   pred_Ytr = np.where(np.asarray(pred_Xtr) > 0.5, 1, -1)
-  #   pred_Yte = np.where(np.asarray(pred_Xte) > 0.5, 1, -1)
+    pred_Ytr = np.where(np.asarray(pred_Xtr) > 0.5, 1, -1)
+    pred_Yte = np.where(np.asarray(pred_Xte) > 0.5, 1, -1)
 
-  #   Xtr_confusion = confusion_matrix(Ytr_XOR, pred_Ytr, labels=[-1, 1])
-  #   Xte_confusion = confusion_matrix(Yte_XOR, pred_Yte, labels=[-1, 1])
+    Xtr_confusion = confusion_matrix(Ytr_XOR, pred_Ytr, labels=[-1, 1])
+    Xte_confusion = confusion_matrix(Yte_XOR, pred_Yte, labels=[-1, 1])
 
-  #   print("\nTrain Confusion Matrix")
-  #   print(Xtr_confusion)
+    print("\nTrain Confusion Matrix")
+    print(Xtr_confusion)
 
-  #   print("\nTest Confusion Matrix")
-  #   print(Xte_confusion)
+    print("\nTest Confusion Matrix")
+    print(Xte_confusion)
 
-  #   plt.figure(figsize=(10, 5))
-  #   plt.plot(misclass_Xtr, label='Train Misclassifications')
-  #   plt.plot(misclass_Xte, label='Test Misclassifications')
-  #   plt.xlabel('Epoch')
-  #   plt.ylabel('Misclassifications')
-  #   plt.title('Train vs Test Misclassifactions')
-  #   plt.legend()
-  #   plt.grid()
-  #   plt.savefig(f"Train_vs_Test_H={h}.png")
-  #   plt.close() 
+    plt.figure(figsize=(10, 5))
+    plt.plot(misclass_Xtr, label='Train Misclassifications')
+    plt.plot(misclass_Xte, label='Test Misclassifications')
+    plt.xlabel('Epoch')
+    plt.ylabel('Misclassifications')
+    plt.title('Train vs Test Misclassifactions')
+    plt.legend()
+    plt.grid()
+    plt.savefig(f"Train_vs_Test_H={h}.png")
+    plt.close() 
 
-  # # Problem 1b. 2 - repeat H with different seeds
+  # Problem 1b. 2 - repeat H with different seeds
 
-  # seeds = 5
-  # for seed in range(seeds):
-  #   weights, history = mlp_train(Xtr_XOR_stan, Ytr_XOR, 2, 0.3, 0.3, 1000,seed=seed)
-  #   w_o, w_h = weights["output"], weights["hidden"]
-  #   pred_Xte, _, _, _ = mlp_forward(Xte_XOR_stan,w_h,w_o)
-  #   preds = np.where(np.asarray(pred_Xte) > 0.5, 1, -1)
-  #   misclass = np.mean(preds != Yte_XOR)
-  #   print(f"Random seed = {seed} Accuracy = {(1-misclass)*100}") 
+  seeds = 5
+  for seed in range(seeds):
+    weights, history = mlp_train(Xtr_XOR_stan, Ytr_XOR, 2, 0.3, 0.3, 1000,seed=seed)
+    w_o, w_h = weights["output"], weights["hidden"]
+    pred_Xte, _, _, _ = mlp_forward(Xte_XOR_stan,w_h,w_o)
+    preds = np.where(np.asarray(pred_Xte) > 0.5, 1, -1)
+    misclass = np.mean(preds != Yte_XOR)
+    print(f"Random seed = {seed} Accuracy = {(1-misclass)*100}") 
+
+  # Problem 1b. 3 
+  Xtr_D4, Xte, Ytr_D4, Yte = train_test_split(X_tr_IVV_stan,Y_tr_IVV,test_size=0.2, random_state=42, stratify=Y_tr_IVV)
+
+  Xval_D4, Xte_D4, Yval_D4, Yte_D4 = train_test_split(Xte,Yte,test_size=0.5, random_state=42, stratify=Yte) #split the test and validation 50/50 of the 20% from IVV Dataset
+
+  weights, history, best_epoch, best_weights = mlp_train_overfitting_early_stopping(Xtr_D4,Xval_D4,Ytr_D4,Yval_D4,16)
+
+  print(f"\nBest Epoch with Lowest Validation SSE = {best_epoch}")
+
+  w_o, w_h = weights["output"], weights["hidden"]
+  pred_final_weight, _, _, _ = mlp_forward(Xte_D4,w_h,w_o)
+  pred_best_weight, _, _, _ = mlp_forward(Xte_D4, best_weights["hidden"], best_weights["output"])
+  p_b_w = np.where(np.asarray(pred_best_weight) > 0.5, 1, -1)
+  p_f_w = np.where(np.asarray(pred_final_weight) > 0.5, 1, -1)
+  best_weights_confusion = confusion_matrix(Yte_D4, p_b_w, labels=[-1, 1])
+  final_weight_confusion = confusion_matrix(Yte_D4, p_f_w, labels=[-1, 1])
+
+  best_weights_errors = np.mean(p_b_w != Yte_D4)
+  final_weights_errors = np.mean(p_f_w != Yte_D4)
+
+  print("Final Weight Confusion:")
+  print(final_weight_confusion)
+  print(f"Final Weight Accuracy = {(1 - final_weights_errors)*100}\n")
+  print("Best Weight Confusion:")
+  print(best_weights_confusion)
+  print(f"Best Weight Accuracy = {(1 - best_weights_errors)*100}")
+
+  Xtr_sse = []
+  Xval_sse = []
+  for x in range(len(history)):
+    Xtr_sse.append(history[x]["Xtr_sse"])
+    Xval_sse.append(history[x]["Xval_sse"])
+
+  plt.figure(figsize=(10,8))
+  plt.plot(np.arange(1,3001),Xtr_sse, label="Train SSE")
+  plt.plot(np.arange(1,3001),Xval_sse, label="Val SSE")
+  plt.axvline(best_epoch,color="red",linestyle="--",label="Lowest Val Error")
+  plt.xlabel("Epoch")
+  plt.ylabel("SSE")
+  plt.title("H=16 Train vs Val SSE")
+  plt.legend()
+  plt.grid()
+  plt.savefig("IVV_Train_Val_SSE.png")
 
   # Problem 2
 
@@ -618,6 +736,12 @@ if __name__ == "__main__":
 
   print(f"Train Time = {end_time-start_time}")
 
+  for x in range(len(history)):
+        errors = history[x]["error"]
+        if(errors == 0):
+          print(f"Reached 0 errors at epoch {x}")
+          break
+
   w_o, w_h = weights["output"], weights["hidden"]
   o_Xtr, _, _, _ = mlp_forward(Xtr_noise_stan,w_h,w_o)      
   o_Xte, _, _, _ = mlp_forward(Xte_noise_stan,w_h,w_o)
@@ -637,32 +761,10 @@ if __name__ == "__main__":
   end_time = time.perf_counter()
   print(f"\nTrain Time for K2 10 inputs = {end_time-start_time}")
 
-  grid_noise = np.zeros(8)
-  grid_noise_stan = (grid_noise - mean[2:]) / std[2:] # standardize grid columns to add to grid
-
-  xx, yy, grid = getGrid(Xtr_noise_stan)
-  grid_noise = np.column_stack((grid,np.tile(grid_noise_stan, (len(grid),1)))) # column stack grid with noise to get decision function values
-
-  Xtr_fx = 0
-  for i in Xtr: 
-    for index, x in enumerate(Xtr):
-      Xtr_fx += alpha[index] * Ytr_R[index] * kernel2(x,i) # iterate through all Xtr values and append to the fx 
-    Xtr_fx += bias # add the bias after taking the sum of all the product values based on index and x for decision function
-    
-  Xte_fx = 0
-  for i in Xtr: 
-      for index, x in enumerate(Xtr):
-        Xte_fx += alpha[index] * Ytr_R[index] * kernel2(x,i) # iterate through all Xtr values and append to the fx 
-      Xte_fx += bias # add the bias after taking the sum of all the product values based on index and x for decision function
-  
-  pred_Xtr_fx = np.where(Xtr_fx >= 0, 1, -1)
-  acc_fx = np.mean(pred_Xtr_fx == Ytr_R) * 100
-  pred_fx = np.where(Xte_fx >= 0, 1, -1)
-  acc_fx = np.mean(pred_fx == Yte_R) * 100
-  print(f"Train Accuracy = {acc_fx}")
-  print(f"Test Accuracy = {acc_fx}\n")
-
   Xtr_fx = getDecisionFunction(Xtr_noise_stan,Xtr_noise_stan,Ytr_R,kernel2,alpha,bias)
+
+  getConfusionMatrixAndMargin(Xtr_noise_stan,Ytr_R,Xte_noise_stan,Yte_R, kernel2, alpha, bias)
+
 
   fig, axes = plt.subplots(1,2,figsize=(10,8))
   axes[0].hist(
@@ -672,17 +774,98 @@ if __name__ == "__main__":
   axes[0].axvline(0.5,color="red",linestyle="--",label="Decision Threshold")
   axes[0].set_title("Test MLP Outputs")
   axes[0].set_xlabel("Output")
-  axes[0].set_ylabel("X")
-  axes[0].legend()
+  axes[0].set_ylabel("Count")
 
   axes[1].hist(Xtr_fx, bins=20)
   axes[1].axvline(0,color="red",linestyle="--",label="Decision Boundary")
   axes[1].set_title("SMO Decision Values")
   axes[1].set_xlabel("Decision Values")
-  axes[1].set_ylabel("X")
-  axes[1].legend()
-  plt.show()
+  axes[1].set_ylabel("Count")
+  plt.savefig(f"8col_Noise_Hist_MLP_SMO.png")
+  plt.close()
 
+  grid_noise_0 = np.zeros(8)
+
+  xx, yy, grid = getGrid(Xtr_noise_stan)
+  grid_noise = np.column_stack((grid,np.tile(grid_noise_0, (len(grid),1)))) # column stack grid with noise to get decision function values
+
+  slice_mlp, _, _, _ = mlp_forward(grid_noise,w_h,w_o)
+  slice_mlp = slice_mlp.reshape(xx.shape)
+
+  slice_smo = getDecisionFunction(grid_noise,Xtr_noise_stan,Ytr_R,kernel2,alpha,bias)
+  slice_smo = slice_smo.reshape(xx.shape)
+
+  fig, axes = plt.subplots(1,2,figsize=(10,8))
+  axes[0].contourf(xx,yy,slice_mlp,levels=30) 
+  axes[0].contour(xx,yy,slice_mlp,levels=[0.5], colors="black") 
+  axes[0].scatter(Xtr_R_stan[:, 0],Xtr_R_stan[:,1], c=Ytr_R, cmap="viridis", marker="o") # scatter plot x0,x1
+  axes[0].set_title("MLP 10 Input Slice")
+  axes[0].set_xlabel("X1")
+  axes[0].set_ylabel("X2")
+
+  axes[1].contourf(xx,yy,slice_smo,levels=30) 
+  axes[1].contour(xx,yy,slice_smo,levels=[-1,0,1], linestyles=['--','-','--'], colors="black") 
+  axes[1].scatter(Xtr_R_stan[:, 0],Xtr_R_stan[:,1], c=Ytr_R, cmap="viridis", marker="o") # scatter plot x0,x1
+  axes[1].set_title("SMO 10 Input Slice")
+  axes[1].set_xlabel("X1")
+  axes[1].set_ylabel("X2")
+  plt.savefig(f"8col_Noise_Slice_MLP_SMO.png")
+  plt.close()
+
+  print("\nMLP H=8 No noise")
+  
+  start_time = time.perf_counter()
+  weights, history = mlp_train(Xtr_R_stan,Ytr_R,8)
+  end_time = time.perf_counter()
+
+  print(f"Train Time = {end_time-start_time}")
+
+  for x in range(len(history)):
+      errors = history[x]["error"]
+      if(errors == 0):
+        print(f"Reached 0 errors at epoch {x}")
+        break
+
+  w_o, w_h = weights["output"], weights["hidden"]
+  o_Xtr, _, _, _ = mlp_forward(Xtr_R_stan,w_h,w_o)      
+  o_Xte, _, _, _ = mlp_forward(Xte_R_stan,w_h,w_o)
+
+  pred_Ytr = np.where(np.asarray(o_Xtr) > 0.5, 1, -1)
+  pred_Yte = np.where(np.asarray(o_Xte) > 0.5, 1, -1)
+  
+  Ytr_errors = np.mean(pred_Ytr != Ytr_R)
+  Yte_errors = np.mean(pred_Yte != Yte_R)
+
+  print(f"Train Accuracy = {(1 - Ytr_errors)*100}")
+  print(f"Test Accuracy = {(1 - Yte_errors)*100}\n")
+
+
+  start_time = time.perf_counter()
+  alpha, bias, history = SMO(Xtr_R_stan,Ytr_R,kernel2)
+  end_time = time.perf_counter()
+  print(f"\nTrain Time for K2 No noise = {end_time-start_time}")
+
+  getConfusionMatrixAndMargin(Xtr_R_stan,Ytr_R,Xte_R_stan,Yte_R, kernel2, alpha, bias)
+
+  Xtr_fx = getDecisionFunction(Xtr_R_stan,Xtr_R_stan,Ytr_R,kernel2,alpha,bias)
+
+  fig, axes = plt.subplots(1,2,figsize=(10,8))
+  axes[0].hist(
+    o_Xte.ravel(),
+    bins=20
+  )
+  axes[0].axvline(0.5,color="red",linestyle="--",label="Decision Threshold")
+  axes[0].set_title("Test MLP Outputs")
+  axes[0].set_xlabel("Output")
+  axes[0].set_ylabel("Count")
+
+  axes[1].hist(Xtr_fx, bins=20)
+  axes[1].axvline(0,color="red",linestyle="--",label="Decision Boundary")
+  axes[1].set_title("SMO Decision Values")
+  axes[1].set_xlabel("Decision Values")
+  axes[1].set_ylabel("Count")
+  plt.savefig(f"No_Noise_Hist_MLP_SMO.png")
+  plt.close()
 
 
 
