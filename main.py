@@ -116,18 +116,28 @@ def SMO(X, y, kernel, eps=1e-8, tau=1e-3, T=10e4, seed=42):
       # setting tiny alpha values to zero
       a[a < eps] = 0
       # update bias in step 8
+      # sv = np.where(a > eps)[0]
+      # b_values = []
+
+      # for s in sv:
+      #   ayK = 0.0
+      #   for j in range(len(a)):
+      #     ayK += a[j] * y[j] * K[j,s]
+      #   b_values.append(y[s] - ayK)
+
+      # if (len(b_values) > 0):
+      #   b = np.mean(b_values)
       sv = np.where(a > eps)[0]
       b_values = []
 
       for s in sv:
-        ayK = 0.0
-        for j in range(len(a)):
-          ayK += a[j] * y[j] * K[j,s]
-        b_values.append(y[s] - ayK)
+          ayK = 0.0
+          for j in range(len(a)):
+              ayK += a[j] * y[j] * K[j,s]
+          b_values.append(y[s] - ayK)
 
       if (len(b_values) > 0):
-        b = np.mean(b_values)
-
+          b = np.mean(b_values)
       break
             
 
@@ -156,37 +166,83 @@ def SMO(X, y, kernel, eps=1e-8, tau=1e-3, T=10e4, seed=42):
 
   return a, b, iteration_history
 
-def getGrid(Xtr):
-  # get the max and min for the x value (1st column in each csv)
-    xmin = Xtr[:,0].min() - 1 # - 1 for the margin
-    xmax = Xtr[:,0].max() + 1 # + 1 for the margin
-  
-    # get the max and min for the y value (2nd column in each csv)
-    ymin = Xtr[:,1].min() - 1 # - 1 for the margin
-    ymax = Xtr[:,1].max() + 1 # + 1 for the margin
-  
-    # create grid from margins
-    xrange = np.linspace(xmin, xmax, 300) # create 300 points between xmin and xmax
-    yrange = np.linspace(ymin, ymax, 300) # create 300 points between ymin and ymax
-  
-    xx, yy = np.meshgrid(xrange, yrange) # this will be used for the contour
-  
-    grid = np.c_[xx.ravel(), yy.ravel()] # flatten the 2D into x,y values so we can use this for our decision function
+def getGrid(Xtr, margin=0.5, resolution=300, scale=1):
+    # get the data boundaries
+    xmin, ymin = Xtr[:, :2].min(axis=0)
+    xmax, ymax = Xtr[:, :2].max(axis=0)
+
+    # extend the region when needed
+    xcenter = (xmin + xmax) / 2
+    ycenter = (ymin + ymax) / 2
+
+    xwidth = (xmax - xmin) * scale / 2
+    ywidth = (ymax - ymin) * scale / 2
+
+    xmin = xcenter - xwidth - margin
+    xmax = xcenter + xwidth + margin
+    ymin = ycenter - ywidth - margin
+    ymax = ycenter + ywidth + margin
+
+    # create the grid
+    xrange = np.linspace(xmin, xmax, resolution)
+    yrange = np.linspace(ymin, ymax, resolution)
+
+    xx, yy = np.meshgrid(xrange, yrange)
+    grid = np.c_[xx.ravel(), yy.ravel()]
 
     return xx, yy, grid
 
+# def getDecisionFunction(grid, Xtr, Ytr, kernel, alpha, bias):
+
+#   # get the decision matrix over the grid
+#   decision_function = []
+#   for g in grid: 
+#     fx = 0.0
+#     for index, x in enumerate(Xtr):
+#       fx += alpha[index] * Ytr[index] * kernel(x,g) # iterate through all Xtr values and append to the fx 
+#     fx += bias # add the bias after taking the sum of all the product values based on index and x for decision function
+#     decision_function.append(fx) # add decision function values to match the grid size
+
+#   return np.asarray(decision_function)
 def getDecisionFunction(grid, Xtr, Ytr, kernel, alpha, bias):
 
-  # get the decision matrix over the grid
-  decision_function = []
-  for g in grid: 
-    fx = 0.0
-    for index, x in enumerate(Xtr):
-      fx += alpha[index] * Ytr[index] * kernel(x,g) # iterate through all Xtr values and append to the fx 
-    fx += bias # add the bias after taking the sum of all the product values based on index and x for decision function
-    decision_function.append(fx) # add decision function values to match the grid size
+    # calculate decision values using matrix multiplication
+    return kernel(grid, Xtr) @ (alpha * Ytr) + bias
 
-  return np.asarray(decision_function)
+def checkSMOConvergence(Xtr, Ytr, kernel, alpha, bias,
+                        eps=1e-8, tau=1e-3):
+
+    # calculate the decision values
+    fx = getDecisionFunction(
+        Xtr, Xtr, Ytr, kernel, alpha, bias
+    )
+
+    yfx = Ytr * fx
+
+    # calculate KKT violations
+    violations = np.zeros_like(alpha)
+
+    sv = alpha > eps
+
+    violations[sv] = np.abs(yfx[sv] - 1)
+
+    violations[~sv] = np.maximum(
+        0, 1 - yfx[~sv]
+    )
+
+    max_violation = np.max(violations)
+
+    # check the alpha constraints
+    equality = abs(np.sum(alpha * Ytr)) <= eps
+    nonnegative = np.all(alpha >= -eps)
+
+    converged = (
+        max_violation < tau
+        and equality
+        and nonnegative
+    )
+
+    return converged, max_violation
 
 def getConfusionMatrixAndMargin(Xtr,Ytr,Xte,Yte, kernel, alpha, bias):
 
@@ -494,6 +550,134 @@ def gradient(X, y, w_h, w_o, eps=1e-5):
   print("\nGradient Comparison:")
   print(f"Largest relative difference = {max(np.max(relative_difference_w_o), np.max(relative_difference_w_h))}")
 
+def predictMLP(X, weights):
+
+    outputs, _, _, _ = mlp_forward(
+        X, weights["hidden"], weights["output"]
+    )
+
+    predictions = np.where(outputs > 0.5, 1, -1)
+
+    return outputs, predictions
+def checkMLPConvergence(history):
+
+    # check the training error of the last 20 epochs
+    last_errors = [
+        h["error"] for h in history[-20:]
+    ]
+
+    return bool(np.all(np.array(last_errors) == 0))
+def plotDecisionSurface(ax, Xtr, Ytr, model,
+                        title, margin=0.5, scale=1):
+
+    xx, yy, grid = getGrid(
+        Xtr, margin=margin,
+        resolution=200, scale=scale
+    )
+
+    if model["type"] == "MLP":
+
+        # calculate the network outputs
+        outputs, _ = predictMLP(
+            grid, model["weights"]
+        )
+
+        Z = outputs.reshape(xx.shape)
+
+        # continuous output from 0 to 1
+        surface = ax.contourf(
+            xx, yy, Z,
+            levels=np.linspace(0, 1, 21),
+            cmap="coolwarm",
+            vmin=0, vmax=1
+        )
+
+        # decision boundary
+        ax.contour(
+            xx, yy, Z,
+            levels=[0.5],
+            colors="black",
+            linewidths=2
+        )
+
+    else:
+
+        # calculate the SVM decision values
+        outputs = getDecisionFunction(
+            grid, Xtr, Ytr,
+            model["kernel"],
+            model["alpha"],
+            model["bias"]
+        )
+
+        Z = outputs.reshape(xx.shape)
+
+        # use a symmetric color scale around zero
+        limit = max(np.max(np.abs(Z)), 1)
+
+        surface = ax.contourf(
+            xx, yy, Z,
+            levels=np.linspace(-limit, limit, 41),
+            cmap="coolwarm"
+        )
+
+        # decision boundary and margins
+        ax.contour(
+            xx, yy, Z,
+            levels=[-1, 0, 1],
+            colors="black",
+            linestyles=["dashed", "solid", "dashed"],
+            linewidths=[1, 2, 1]
+        )
+
+    # plot negative training examples
+    ax.scatter(
+        Xtr[Ytr == -1, 0],
+        Xtr[Ytr == -1, 1],
+        color="blue",
+        edgecolors="black",
+        s=25,
+        label="-1"
+    )
+
+    # plot positive training examples
+    ax.scatter(
+        Xtr[Ytr == 1, 0],
+        Xtr[Ytr == 1, 1],
+        color="red",
+        edgecolors="black",
+        s=25,
+        label="+1"
+    )
+
+    # circle the support vectors
+    if model["type"] == "SMO":
+
+        sv = model["alpha"] > 1e-8
+
+        ax.scatter(
+            Xtr[sv, 0],
+            Xtr[sv, 1],
+            s=85,
+            facecolors="none",
+            edgecolors="black",
+            linewidths=1.2,
+            label="Support vectors"
+        )
+
+    ax.set_title(title)
+    ax.set_xlabel("X1")
+    ax.set_ylabel("X2")
+
+    ax.set_xlim(xx.min(), xx.max())
+    ax.set_ylim(yy.min(), yy.max())
+
+    ax.set_aspect("equal", adjustable="box")
+
+    plt.colorbar(surface, ax=ax)
+
+    ax.legend(loc="best", fontsize=7)
+
 
 if __name__ == "__main__":
   # get the datasets
@@ -661,11 +845,33 @@ if __name__ == "__main__":
     misclass = np.mean(preds != Yte_XOR)
     print(f"Random seed = {seed} Accuracy = {(1-misclass)*100}") 
 
-  # Problem 1b. 3 
-  Xtr_D4, Xte, Ytr_D4, Yte = train_test_split(X_tr_IVV_stan,Y_tr_IVV,test_size=0.2, random_state=42, stratify=Y_tr_IVV)
+  # # Problem 1b. 3 
+  # Xtr_D4, Xte, Ytr_D4, Yte = train_test_split(X_tr_IVV_stan,Y_tr_IVV,test_size=0.2, random_state=42, stratify=Y_tr_IVV)
 
-  Xval_D4, Xte_D4, Yval_D4, Yte_D4 = train_test_split(Xte,Yte,test_size=0.5, random_state=42, stratify=Yte) #split the test and validation 50/50 of the 20% from IVV Dataset
+  # Xval_D4, Xte_D4, Yval_D4, Yte_D4 = train_test_split(Xte,Yte,test_size=0.5, random_state=42, stratify=Yte) #split the test and validation 50/50 of the 20% from IVV Dataset
+  # split dataset 4 into 60% train, 20% validation, 20% test
+  Xtr_D4, Xtemp_D4, Ytr_D4, Ytemp_D4 = train_test_split(
+      X_tr_IVV, Y_tr_IVV,
+      test_size=0.4,
+      random_state=42,
+      stratify=Y_tr_IVV
+  )
 
+  Xval_D4, Xte_D4, Yval_D4, Yte_D4 = train_test_split(
+      Xtemp_D4, Ytemp_D4,
+      test_size=0.5,
+      random_state=42,
+      stratify=Ytemp_D4
+  )
+
+  # standardize using training statistics only
+  mean_D4 = np.mean(Xtr_D4, axis=0)
+  std_D4 = np.std(Xtr_D4, axis=0)
+  std_D4[std_D4 == 0] = 1
+
+  Xtr_D4 = (Xtr_D4 - mean_D4) / std_D4
+  Xval_D4 = (Xval_D4 - mean_D4) / std_D4
+  Xte_D4 = (Xte_D4 - mean_D4) / std_D4
   weights, history, best_epoch, best_weights = mlp_train_overfitting_early_stopping(Xtr_D4,Xval_D4,Ytr_D4,Yval_D4,16)
 
   print(f"\nBest Epoch with Lowest Validation SSE = {best_epoch}")
@@ -705,9 +911,1081 @@ if __name__ == "__main__":
   plt.grid()
   plt.savefig("IVV_Train_Val_SSE.png")
 
-  # Problem 2
+  # Problem 2a/b
+
+  datasets = {
+      "Iris": (
+          Xtr_ISV_stan, Ytr_ISV,
+          Xte_ISV_stan, Yte_ISV
+      ),
+
+      "XOR": (
+          Xtr_XOR_stan, Ytr_XOR,
+          Xte_XOR_stan, Yte_XOR
+      ),
+
+      "Rings": (
+          Xtr_R_stan, Ytr_R,
+          Xte_R_stan, Yte_R
+      )
+  }
+
+  # experiment parameters
+  H = 8
+  eta = 0.3
+  momentum = 0.3
+  epochs = 1000
+
+  eps = 1e-8
+  tau = 1e-3
+  T = 1000
+  seed = 42
+
+  mlp_seeds = [42, 0, 1, 2, 3]
+
+  # store models for later problems
+  results_2 = {}
+
+  # store comparison table rows
+  comparison_rows = []
+
+  # store the individual MLP runs
+  mlp_seed_rows = []
+
+  # create the nine panels
+  fig, axes = plt.subplots(
+      3, 3, figsize=(19, 16)
+  )
+  for row, (name, data) in enumerate(datasets.items()):
+
+      Xtr, Ytr, Xte, Yte = data
+
+      results_2[name] = {}
+
+      print("\n" + "=" * 60)
+      print("Dataset:", name)
+      print("=" * 60)
+
+      # train MLP with five seeds
+      mlp_accuracies = []
+      mlp_times = []
+      mlp_convergences = []
+
+      for current_seed in mlp_seeds:
+
+          start = time.perf_counter()
+
+          weights, history = mlp_train(
+              Xtr, Ytr, H,
+              eta=eta,
+              alpha=momentum,
+              epochs=epochs,
+              seed=current_seed
+          )
+
+          training_time = time.perf_counter() - start
+
+          # get training and test predictions
+          _, train_pred = predictMLP(Xtr, weights)
+          _, test_pred = predictMLP(Xte, weights)
+
+          train_acc = accuracy_score(Ytr, train_pred)
+          test_acc = accuracy_score(Yte, test_pred)
+
+          converged = checkMLPConvergence(history)
+
+          mlp_accuracies.append(test_acc * 100)
+          mlp_times.append(training_time)
+          mlp_convergences.append(converged)
+
+          mlp_seed_rows.append({
+              "Dataset": name,
+              "Seed": current_seed,
+              "Converged": converged,
+              "Epochs": len(history),
+              "Training Accuracy (%)": train_acc * 100,
+              "Test Accuracy (%)": test_acc * 100,
+              "Time (s)": training_time
+          })
+
+          print(
+              f"MLP seed={current_seed}: "
+              f"test accuracy={test_acc * 100:.2f}%, "
+              f"time={training_time:.4f}s"
+          )
+
+          # keep seed 42 for the plots and later problems
+          if current_seed == seed:
+
+              results_2[name]["MLP"] = {
+                  "type": "MLP",
+                  "weights": weights,
+                  "history": history,
+                  "converged": converged,
+                  "time": training_time,
+                  "train_accuracy": train_acc,
+                  "test_accuracy": test_acc,
+                  "train_confusion": confusion_matrix(
+                      Ytr, train_pred, labels=[-1, 1]
+                  ),
+                  "test_confusion": confusion_matrix(
+                      Yte, test_pred, labels=[-1, 1]
+                  )
+              }
+
+      # get the representative MLP model
+      mlp_model = results_2[name]["MLP"]
+
+      number_weights = (
+          mlp_model["weights"]["hidden"].size
+          + mlp_model["weights"]["output"].size
+      )
+
+      # calculate mean and standard deviation
+      mean_acc = np.mean(mlp_accuracies)
+      std_acc = np.std(mlp_accuracies, ddof=1)
+
+      mean_time = np.mean(mlp_times)
+      std_time = np.std(mlp_times, ddof=1)
+
+      comparison_rows.append({
+          "Dataset": name,
+          "Model": "MLP H=8",
+          "Converged": mlp_model["converged"],
+          "Iterations/Epochs": epochs,
+          "Weights": number_weights,
+          "Support Vectors": None,
+          "Bias": None,
+          "Margin": None,
+          "Time (s)": mlp_model["time"],
+          "Test Accuracy (%)":
+              mlp_model["test_accuracy"] * 100,
+          "Mean Accuracy (%)": mean_acc,
+          "Std Accuracy (%)": std_acc,
+          "Mean Time (s)": mean_time,
+          "Std Time (s)": std_time,
+          "Converged Runs": sum(mlp_convergences),
+          "Train Confusion":
+              mlp_model["train_confusion"].tolist(),
+          "Test Confusion":
+              mlp_model["test_confusion"].tolist()
+      })
+
+      print("\nMLP test confusion matrix (seed 42):")
+      print(mlp_model["test_confusion"])
+
+      print(f"Mean accuracy: {mean_acc:.2f}%")
+      print(f"Standard deviation: {std_acc:.2f}%")
+
+      # plot MLP decision surface
+      plotDecisionSurface(
+          axes[row, 0],
+          Xtr, Ytr,
+          mlp_model,
+          f"{name} - MLP H=8"
+      )
+
+      # train SMO with both kernels
+      kernels = {
+          "K1": kernel1,
+          "K2": kernel2
+      }
+
+      for col, (kernel_name, kernel) in enumerate(
+          kernels.items(), start=1
+      ):
+
+          print(f"\nTraining SMO {kernel_name}")
+
+          start = time.perf_counter()
+
+          alphas, bias, history = SMO(
+              Xtr, Ytr, kernel,
+              eps=eps,
+              tau=tau,
+              T=T,
+              seed=seed
+          )
+
+          training_time = time.perf_counter() - start
+
+          # check KKT convergence
+          converged, max_violation = checkSMOConvergence(
+              Xtr, Ytr, kernel,
+              alphas, bias,
+              eps=eps, tau=tau
+          )
+
+          # get training decision values
+          train_fx = getDecisionFunction(
+              Xtr, Xtr, Ytr,
+              kernel, alphas, bias
+          )
+
+          # get test decision values
+          test_fx = getDecisionFunction(
+              Xte, Xtr, Ytr,
+              kernel, alphas, bias
+          )
+
+          train_pred = np.where(train_fx >= 0, 1, -1)
+          test_pred = np.where(test_fx >= 0, 1, -1)
+
+          train_acc = accuracy_score(Ytr, train_pred)
+          test_acc = accuracy_score(Yte, test_pred)
+
+          train_cm = confusion_matrix(
+              Ytr, train_pred, labels=[-1, 1]
+          )
+
+          test_cm = confusion_matrix(
+              Yte, test_pred, labels=[-1, 1]
+          )
+
+          # count support vectors
+          number_sv = np.sum(alphas > eps)
+
+          # calculate the norm of w
+          K = kernel(Xtr, Xtr)
+          ay = alphas * Ytr
+
+          w_norm_squared = float(ay @ K @ ay)
+          w_norm = np.sqrt(max(w_norm_squared, 0))
+
+          # only report a valid margin if converged
+          margin_width = (
+              2 / w_norm
+              if converged and w_norm > eps
+              else None
+          )
+
+          # save the trained model
+          smo_model = {
+              "type": "SMO",
+              "kernel": kernel,
+              "alpha": alphas,
+              "bias": bias,
+              "history": history,
+              "converged": converged,
+              "max_violation": max_violation,
+              "time": training_time,
+              "train_accuracy": train_acc,
+              "test_accuracy": test_acc,
+              "train_confusion": train_cm,
+              "test_confusion": test_cm,
+              "support_vectors": number_sv,
+              "margin": margin_width
+          }
+
+          results_2[name][kernel_name] = smo_model
+
+          comparison_rows.append({
+              "Dataset": name,
+              "Model": f"SMO {kernel_name}",
+              "Converged": converged,
+              "Iterations/Epochs": len(history),
+              "Weights": None,
+              "Support Vectors": number_sv,
+              "Bias": bias,
+              "Margin": margin_width,
+              "Time (s)": training_time,
+              "Test Accuracy (%)": test_acc * 100,
+              "Mean Accuracy (%)": None,
+              "Std Accuracy (%)": None,
+              "Mean Time (s)": None,
+              "Std Time (s)": None,
+              "Converged Runs": None,
+              "Train Confusion": train_cm.tolist(),
+              "Test Confusion": test_cm.tolist()
+          })
+
+          print("Converged:", converged)
+          print("Maximum KKT violation:", max_violation)
+          print("Support vectors:", number_sv)
+          print("Bias:", bias)
+          print("Margin:", margin_width)
+          print("Training time:", training_time)
+          print("Test accuracy:", test_acc * 100)
+
+          print("Test confusion matrix:")
+          print(test_cm)
+
+          # check the norm identity at the optimum
+          if converged:
+              print("||w||^2:", w_norm_squared)
+              print("Sum of alphas:", np.sum(alphas))
+
+          # label models that did not converge
+          title = f"{name} - SMO {kernel_name}"
+
+          if not converged:
+              title += "\n(Not converged)"
+
+          plotDecisionSurface(
+              axes[row, col],
+              Xtr, Ytr,
+              smo_model,
+              title
+          )
+
+  # save the decision surface figure
+  fig.suptitle(
+      "Problem 2(a) - MLP vs SMO Decision Surfaces",
+      fontsize=18
+  )
+
+  fig.tight_layout(rect=[0, 0, 1, 0.96])
+
+  fig.savefig(
+      "Problem2a_Decision_Surfaces.png",
+      dpi=200,
+      bbox_inches="tight"
+  )
+
+  plt.close(fig)
+
+  # create the comparison table
+  comparison_df = pd.DataFrame(comparison_rows)
+
+  comparison_df.to_csv(
+      "Problem2b_Comparison.csv",
+      index=False
+  )
+
+  # save individual MLP seed results
+  mlp_seeds_df = pd.DataFrame(mlp_seed_rows)
+
+  mlp_seeds_df.to_csv(
+      "Problem2b_MLP_5_Seeds.csv",
+      index=False
+  )
+
+  # print the final comparison
+  print("\n" + "=" * 70)
+  print("PROBLEM 2(b) - FINAL COMPARISON")
+  print("=" * 70)
+
+  print(comparison_df.round(4).to_string(index=False))
+
+  print("\nMLP FIVE-SEED RESULTS")
+  print(mlp_seeds_df.round(4).to_string(index=False))
+
+  print("\nProblem 2(a) and 2(b) completed.")
 
 
+  # Problem 2c - capacity on rings
+
+  print("\n" + "=" * 60)
+  print("PROBLEM 2(c) - CAPACITY")
+  print("=" * 60)
+
+  Xtr, Ytr, Xte, Yte = datasets["Rings"]
+
+  capacity_rows = []
+  capacity_models = {}
+
+  fig, axes = plt.subplots(2, 4, figsize=(22, 11))
+
+  # train MLP with different hidden layer sizes
+  for col, h in enumerate([2, 3, 4, 16]):
+
+      print(f"\nTraining MLP H={h}")
+
+      start = time.perf_counter()
+
+      weights, history = mlp_train(
+          Xtr, Ytr, h,
+          eta=eta,
+          alpha=momentum,
+          epochs=epochs,
+          seed=42
+      )
+
+      training_time = time.perf_counter() - start
+
+      _, train_pred = predictMLP(Xtr, weights)
+      _, test_pred = predictMLP(Xte, weights)
+
+      train_pred = train_pred.ravel()
+      test_pred = test_pred.ravel()
+
+      train_acc = np.mean(train_pred == Ytr)
+      test_acc = np.mean(test_pred == Yte)
+
+      converged = checkMLPConvergence(history)
+
+      model = {
+          "type": "MLP",
+          "weights": weights,
+          "history": history,
+          "converged": converged
+      }
+
+      capacity_models[f"MLP H={h}"] = model
+
+      capacity_rows.append({
+          "Model": "MLP",
+          "H or Degree": h,
+          "Converged": converged,
+          "Iterations/Epochs": len(history),
+          "Weights": (
+              weights["hidden"].size
+              + weights["output"].size
+          ),
+          "Support Vectors": None,
+          "Train Accuracy (%)": train_acc * 100,
+          "Test Accuracy (%)": test_acc * 100,
+          "Time (s)": training_time
+      })
+
+      print(f"Train accuracy: {train_acc * 100:.2f}%")
+      print(f"Test accuracy: {test_acc * 100:.2f}%")
+      print("Converged:", converged)
+
+      plotDecisionSurface(
+          axes[0, col], Xtr, Ytr, model,
+          f"MLP H={h}\nTest acc={test_acc * 100:.2f}%"
+      )
+
+  # train SMO with different polynomial degrees
+  for col, degree in enumerate([1, 2, 3, 4]):
+
+      print(f"\nTraining SMO degree={degree}")
+
+      # polynomial kernel for the current degree
+      def poly_kernel(X, Z, d=degree):
+          return (X @ Z.T + 1) ** d
+
+      start = time.perf_counter()
+
+      alphas, bias, history = SMO(
+          Xtr, Ytr, poly_kernel,
+          eps=eps,
+          tau=tau,
+          T=T,
+          seed=42
+      )
+
+      training_time = time.perf_counter() - start
+
+      converged, max_violation = checkSMOConvergence(
+          Xtr, Ytr, poly_kernel,
+          alphas, bias,
+          eps=eps, tau=tau
+      )
+
+      train_fx = getDecisionFunction(
+          Xtr, Xtr, Ytr,
+          poly_kernel, alphas, bias
+      )
+
+      test_fx = getDecisionFunction(
+          Xte, Xtr, Ytr,
+          poly_kernel, alphas, bias
+      )
+
+      train_pred = np.where(train_fx >= 0, 1, -1)
+      test_pred = np.where(test_fx >= 0, 1, -1)
+
+      train_acc = np.mean(train_pred == Ytr)
+      test_acc = np.mean(test_pred == Yte)
+
+      model = {
+          "type": "SMO",
+          "kernel": poly_kernel,
+          "alpha": alphas,
+          "bias": bias,
+          "history": history,
+          "converged": converged
+      }
+
+      capacity_models[f"SMO d={degree}"] = model
+
+      capacity_rows.append({
+          "Model": "SMO",
+          "H or Degree": degree,
+          "Converged": converged,
+          "Iterations/Epochs": len(history),
+          "Weights": None,
+          "Support Vectors": np.sum(alphas > eps),
+          "Train Accuracy (%)": train_acc * 100,
+          "Test Accuracy (%)": test_acc * 100,
+          "Time (s)": training_time
+      })
+
+      print(f"Train accuracy: {train_acc * 100:.2f}%")
+      print(f"Test accuracy: {test_acc * 100:.2f}%")
+      print("Converged:", converged)
+      print("Maximum KKT violation:", max_violation)
+
+      title = (
+          f"SMO degree={degree}\n"
+          f"Test acc={test_acc * 100:.2f}%"
+      )
+
+      if not converged:
+          title += "\n(Not converged)"
+
+      plotDecisionSurface(
+          axes[1, col], Xtr, Ytr, model, title
+      )
+
+  fig.suptitle("Problem 2(c) - Capacity on Rings", fontsize=18)
+  fig.tight_layout()
+
+  fig.savefig(
+      "Problem2c_Capacity.png",
+      dpi=200,
+      bbox_inches="tight"
+  )
+
+  plt.close(fig)
+
+  # save the capacity comparison
+  capacity_df = pd.DataFrame(capacity_rows)
+
+  capacity_df.to_csv(
+      "Problem2c_Capacity.csv",
+      index=False
+  )
+
+  print("\nCAPACITY COMPARISON")
+  print(capacity_df.round(4).to_string(index=False))
+
+  # find the smallest models separating the training data
+  for method in ["MLP", "SMO"]:
+
+      successful = capacity_df[
+          (capacity_df["Model"] == method)
+          & (capacity_df["Train Accuracy (%)"] == 100)
+      ]
+
+      if method == "SMO":
+          successful = successful[successful["Converged"]]
+
+      if len(successful) > 0:
+          print(
+              f"Smallest successful {method}:",
+              successful["H or Degree"].min()
+          )
+      else:
+          print(f"No successful {method} configuration")
+
+  print("\nProblem 2(c) completed.")
+
+
+  # Problem 2d - look inside the models
+
+  print("\n" + "=" * 60)
+  print("PROBLEM 2(d) - INSIDE THE MODELS")
+  print("=" * 60)
+
+  fig, axes = plt.subplots(2, 2, figsize=(14, 12))
+
+  quadratic_rows = []
+  hidden_rows = []
+
+  for row, name in enumerate(["XOR", "Rings"]):
+
+      Xtr, Ytr, Xte, Yte = datasets[name]
+
+      # reuse trained models from problem 2a
+      mlp_model = results_2[name]["MLP"]
+      smo_model = results_2[name]["K2"]
+
+      # part 1 - hidden unit lines
+      ax = axes[row, 0]
+
+      plotDecisionSurface(
+          ax, Xtr, Ytr, mlp_model,
+          f"{name} - MLP Hidden Units"
+      )
+
+      hidden_weights = mlp_model["weights"]["hidden"]
+      output_weights = mlp_model["weights"]["output"].ravel()
+
+      # keep original plot limits
+      xlim = ax.get_xlim()
+      ylim = ax.get_ylim()
+
+      x_line = np.linspace(xlim[0], xlim[1], 300)
+
+      colors = plt.cm.tab10(
+          np.arange(len(hidden_weights)) % 10
+      )
+
+      print(f"\n{name} - Hidden unit equations")
+
+      for j, w in enumerate(hidden_weights):
+
+          w0, w1, w2 = w
+
+          print(
+              f"Hidden unit {j + 1}: "
+              f"{w0:.6f} + ({w1:.6f})x1 "
+              f"+ ({w2:.6f})x2 = 0"
+          )
+
+          hidden_rows.append({
+              "Dataset": name,
+              "Hidden Unit": j + 1,
+              "Bias": w0,
+              "X1 Weight": w1,
+              "X2 Weight": w2,
+              "Output Weight": output_weights[j + 1]
+          })
+
+          # calculate the hidden unit line
+          if abs(w2) > 1e-10:
+
+              y_line = -(w0 + w1 * x_line) / w2
+
+              ax.plot(
+                  x_line, y_line,
+                  linestyle="--",
+                  color=colors[j],
+                  linewidth=1.3,
+                  label=f"Hidden {j + 1}"
+              )
+
+          # handle vertical lines
+          elif abs(w1) > 1e-10:
+
+              ax.axvline(
+                  -w0 / w1,
+                  linestyle="--",
+                  color=colors[j],
+                  linewidth=1.3,
+                  label=f"Hidden {j + 1}"
+              )
+
+      ax.set_xlim(xlim)
+      ax.set_ylim(ylim)
+
+      ax.legend(
+          fontsize=7,
+          loc="best",
+          ncol=2
+      )
+
+      print("Output weights:", output_weights)
+
+      # part 2 - SMO quadratic coefficients
+      ax = axes[row, 1]
+
+      plotDecisionSurface(
+          ax, Xtr, Ytr, smo_model,
+          f"{name} - SMO K2 Quadratic Boundary"
+      )
+
+      alphas = smo_model["alpha"]
+      bias = smo_model["bias"]
+
+      ay = alphas * Ytr
+
+      x1 = Xtr[:, 0]
+      x2 = Xtr[:, 1]
+
+      # expand the polynomial kernel
+      A = np.sum(ay * x1 ** 2)
+      B = 2 * np.sum(ay * x1 * x2)
+      C = np.sum(ay * x2 ** 2)
+      D = 2 * np.sum(ay * x1)
+      E = 2 * np.sum(ay * x2)
+      F = np.sum(ay) + bias
+
+      discriminant = B ** 2 - 4 * A * C
+
+      if np.isclose(discriminant, 0, atol=1e-8):
+          conic = "Parabola type"
+      elif discriminant > 0:
+          conic = "Hyperbola type"
+      else:
+          conic = "Ellipse type"
+
+      print(f"\n{name} - SMO quadratic equation")
+
+      print(
+          f"{A:.6f} x1^2 "
+          f"+ ({B:.6f}) x1*x2 "
+          f"+ ({C:.6f}) x2^2 "
+          f"+ ({D:.6f}) x1 "
+          f"+ ({E:.6f}) x2 "
+          f"+ ({F:.6f}) = 0"
+      )
+
+      print("Discriminant:", discriminant)
+      print("Conic:", conic)
+
+      # verify the expanded equation against the SMO function
+      expanded_fx = (
+          A * x1 ** 2
+          + B * x1 * x2
+          + C * x2 ** 2
+          + D * x1
+          + E * x2
+          + F
+      )
+
+      original_fx = getDecisionFunction(
+          Xtr, Xtr, Ytr,
+          smo_model["kernel"],
+          alphas, bias
+      )
+
+      max_difference = np.max(
+          np.abs(expanded_fx - original_fx)
+      )
+
+      print("Maximum expansion difference:", max_difference)
+
+      quadratic_rows.append({
+          "Dataset": name,
+          "A": A,
+          "B": B,
+          "C": C,
+          "D": D,
+          "E": E,
+          "F": F,
+          "Discriminant": discriminant,
+          "Conic": conic,
+          "Verification Error": max_difference
+      })
+
+      ax.set_title(f"{name} - SMO K2 ({conic})")
+
+  fig.suptitle(
+      "Problem 2(d) - Inside the Models",
+      fontsize=18
+  )
+
+  fig.tight_layout()
+
+  fig.savefig(
+      "Problem2d_Inside_Models.png",
+      dpi=200,
+      bbox_inches="tight"
+  )
+
+  plt.close(fig)
+
+  pd.DataFrame(quadratic_rows).to_csv(
+      "Problem2d_Quadratic_Equations.csv",
+      index=False
+  )
+
+  pd.DataFrame(hidden_rows).to_csv(
+      "Problem2d_Hidden_Weights.csv",
+      index=False
+  )
+
+  print("\nProblem 2(d) completed.")
+
+
+  # Problem 2e - overlapping classes
+
+  print("\n" + "=" * 60)
+  print("PROBLEM 2(e) - OVERLAPPING CLASSES")
+  print("=" * 60)
+
+  # reuse the same split from problem 1c
+  Xtr = Xtr_D4
+  Ytr = Ytr_D4
+  Xte = Xte_D4
+  Yte = Yte_D4
+
+  print("Training examples:", len(Xtr))
+  print("Validation examples:", len(Xval_D4))
+  print("Test examples:", len(Xte))
+
+  # train MLP with H=4
+  start = time.perf_counter()
+
+  weights, history = mlp_train(
+      Xtr, Ytr, 4,
+      eta=eta,
+      alpha=momentum,
+      epochs=epochs,
+      seed=42
+  )
+
+  mlp_time = time.perf_counter() - start
+
+  _, mlp_train_pred = predictMLP(Xtr, weights)
+  _, mlp_test_pred = predictMLP(Xte, weights)
+
+  mlp_train_pred = mlp_train_pred.ravel()
+  mlp_test_pred = mlp_test_pred.ravel()
+
+  mlp_train_acc = np.mean(mlp_train_pred == Ytr)
+  mlp_test_acc = np.mean(mlp_test_pred == Yte)
+
+  mlp_train_cm = confusion_matrix(
+      Ytr, mlp_train_pred, labels=[-1, 1]
+  )
+
+  mlp_test_cm = confusion_matrix(
+      Yte, mlp_test_pred, labels=[-1, 1]
+  )
+
+  mlp_model = {
+      "type": "MLP",
+      "weights": weights,
+      "history": history
+  }
+
+  # train soft margin SVM
+  svc = SVC(
+      kernel="poly",
+      degree=2,
+      gamma=1,
+      coef0=1,
+      C=1,
+      random_state=42
+  )
+
+  start = time.perf_counter()
+
+  svc.fit(Xtr, Ytr)
+
+  svc_time = time.perf_counter() - start
+
+  svc_train_pred = svc.predict(Xtr)
+  svc_test_pred = svc.predict(Xte)
+
+  svc_train_acc = np.mean(svc_train_pred == Ytr)
+  svc_test_acc = np.mean(svc_test_pred == Yte)
+
+  svc_train_cm = confusion_matrix(
+      Ytr, svc_train_pred, labels=[-1, 1]
+  )
+
+  svc_test_cm = confusion_matrix(
+      Yte, svc_test_pred, labels=[-1, 1]
+  )
+
+  # print MLP results
+  print("\nMLP H=4")
+  print(f"Train accuracy: {mlp_train_acc * 100:.2f}%")
+  print(f"Test accuracy: {mlp_test_acc * 100:.2f}%")
+  print(f"Training time: {mlp_time:.4f}s")
+
+  print("Train confusion matrix:")
+  print(mlp_train_cm)
+
+  print("Test confusion matrix:")
+  print(mlp_test_cm)
+
+  # print SVC results
+  print("\nSoft-margin SVC")
+  print(f"Train accuracy: {svc_train_acc * 100:.2f}%")
+  print(f"Test accuracy: {svc_test_acc * 100:.2f}%")
+  print(f"Training time: {svc_time:.4f}s")
+  print("Support vectors:", len(svc.support_))
+
+  print("Train confusion matrix:")
+  print(svc_train_cm)
+
+  print("Test confusion matrix:")
+  print(svc_test_cm)
+
+  # identify misclassified training examples
+  mlp_wrong = np.where(mlp_train_pred != Ytr)[0]
+  svc_wrong = np.where(svc_train_pred != Ytr)[0]
+
+  both_wrong = np.intersect1d(mlp_wrong, svc_wrong)
+
+  mlp_only = np.setdiff1d(mlp_wrong, svc_wrong)
+  svc_only = np.setdiff1d(svc_wrong, mlp_wrong)
+
+  print("\nMISCLASSIFIED TRAINING EXAMPLES")
+
+  print("MLP wrong indices:", mlp_wrong)
+  print("SVC wrong indices:", svc_wrong)
+  print("Both models wrong:", both_wrong)
+  print("Only MLP wrong:", mlp_only)
+  print("Only SVC wrong:", svc_only)
+
+  print(
+      "Same misclassified points:",
+      np.array_equal(mlp_wrong, svc_wrong)
+  )
+
+  # save individual misclassified points
+  misclassified_df = pd.DataFrame({
+      "Training Index": np.arange(len(Xtr)),
+      "X1": Xtr[:, 0],
+      "X2": Xtr[:, 1],
+      "Actual Label": Ytr,
+      "MLP Prediction": mlp_train_pred,
+      "SVC Prediction": svc_train_pred,
+      "MLP Misclassified": mlp_train_pred != Ytr,
+      "SVC Misclassified": svc_train_pred != Ytr
+  })
+
+  misclassified_df = misclassified_df[
+      misclassified_df["MLP Misclassified"]
+      | misclassified_df["SVC Misclassified"]
+  ]
+
+  misclassified_df.to_csv(
+      "Problem2e_Misclassified_Points.csv",
+      index=False
+  )
+
+  # create both decision surfaces
+  fig, axes = plt.subplots(1, 2, figsize=(14, 6))
+
+  # MLP surface
+  plotDecisionSurface(
+      axes[0], Xtr, Ytr, mlp_model,
+      f"MLP H=4 - Test acc={mlp_test_acc * 100:.2f}%"
+  )
+
+  # highlight MLP misclassified training points
+  axes[0].scatter(
+      Xtr[mlp_wrong, 0],
+      Xtr[mlp_wrong, 1],
+      marker="x",
+      color="black",
+      s=90,
+      linewidths=2,
+      label="Misclassified"
+  )
+
+  axes[0].legend(fontsize=8)
+
+  # SVC surface
+  xx, yy, grid = getGrid(
+      Xtr,
+      margin=0.5,
+      resolution=200
+  )
+
+  Z = svc.decision_function(grid).reshape(xx.shape)
+
+  limit = max(np.max(np.abs(Z)), 1)
+
+  surface = axes[1].contourf(
+      xx, yy, Z,
+      levels=np.linspace(-limit, limit, 41),
+      cmap="coolwarm"
+  )
+
+  # decision boundary and margins
+  axes[1].contour(
+      xx, yy, Z,
+      levels=[-1, 0, 1],
+      colors="black",
+      linestyles=["dashed", "solid", "dashed"],
+      linewidths=[1, 2, 1]
+  )
+
+  # training points
+  axes[1].scatter(
+      Xtr[Ytr == -1, 0],
+      Xtr[Ytr == -1, 1],
+      color="blue",
+      edgecolors="black",
+      s=25,
+      label="-1"
+  )
+
+  axes[1].scatter(
+      Xtr[Ytr == 1, 0],
+      Xtr[Ytr == 1, 1],
+      color="red",
+      edgecolors="black",
+      s=25,
+      label="+1"
+  )
+
+  # circle support vectors
+  axes[1].scatter(
+      svc.support_vectors_[:, 0],
+      svc.support_vectors_[:, 1],
+      s=85,
+      facecolors="none",
+      edgecolors="black",
+      label="Support vectors"
+  )
+
+  # highlight SVC misclassified training points
+  axes[1].scatter(
+      Xtr[svc_wrong, 0],
+      Xtr[svc_wrong, 1],
+      marker="x",
+      color="black",
+      s=90,
+      linewidths=2,
+      label="Misclassified"
+  )
+
+  axes[1].set_title(
+      f"Soft-margin SVC - Test acc={svc_test_acc * 100:.2f}%"
+  )
+
+  axes[1].set_xlabel("X1")
+  axes[1].set_ylabel("X2")
+
+  axes[1].set_xlim(xx.min(), xx.max())
+  axes[1].set_ylim(yy.min(), yy.max())
+
+  axes[1].set_aspect("equal", adjustable="box")
+  axes[1].legend(fontsize=8)
+
+  fig.colorbar(surface, ax=axes[1])
+
+  fig.suptitle(
+      "Problem 2(e) - Overlapping Classes",
+      fontsize=16
+  )
+
+  fig.tight_layout()
+
+  fig.savefig(
+      "Problem2e_Overlapping_Classes.png",
+      dpi=200,
+      bbox_inches="tight"
+  )
+
+  plt.close(fig)
+
+  # save comparison results
+  overlap_df = pd.DataFrame([
+      {
+          "Model": "MLP H=4",
+          "Train Accuracy (%)": mlp_train_acc * 100,
+          "Test Accuracy (%)": mlp_test_acc * 100,
+          "Train Misclassified": len(mlp_wrong),
+          "Test Misclassified": np.sum(mlp_test_pred != Yte),
+          "Train Confusion": mlp_train_cm.tolist(),
+          "Test Confusion": mlp_test_cm.tolist(),
+          "Support Vectors": None,
+          "Time (s)": mlp_time
+      },
+      {
+          "Model": "Soft-margin SVC",
+          "Train Accuracy (%)": svc_train_acc * 100,
+          "Test Accuracy (%)": svc_test_acc * 100,
+          "Train Misclassified": len(svc_wrong),
+          "Test Misclassified": np.sum(svc_test_pred != Yte),
+          "Train Confusion": svc_train_cm.tolist(),
+          "Test Confusion": svc_test_cm.tolist(),
+          "Support Vectors": len(svc.support_),
+          "Time (s)": svc_time
+      }
+  ])
+
+  overlap_df.to_csv(
+      "Problem2e_Comparison.csv",
+      index=False
+  )
+
+  print("\nOVERLAPPING CLASSES COMPARISON")
+  print(overlap_df.round(4).to_string(index=False))
+
+  print("\nProblem 2(e) completed.")
 
 
   # Problem 3c.
