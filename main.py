@@ -1987,8 +1987,180 @@ if __name__ == "__main__":
 
   print("\nProblem 2(e) completed.")
 
-
   # Problem 3c.
+    # Problem 3(a) - far from the data
+
+  fig, axes = plt.subplots(2, 2, figsize=(13, 11))
+
+  datasets_3a = [
+      ("XOR", Xtr_XOR_stan, Ytr_XOR),
+      ("Rings", Xtr_R_stan, Ytr_R)
+  ]
+
+  for row, (name, X, y) in enumerate(datasets_3a):
+
+      y = np.asarray(y).ravel()
+
+      # original data bounds
+      lower = X.min(axis=0)
+      upper = X.max(axis=0)
+
+      width = upper - lower
+
+      # extend the region to three times its original size
+      new_lower = lower - width
+      new_upper = upper + width
+
+      xx, yy = np.meshgrid(
+          np.linspace(new_lower[0], new_upper[0], 300),
+          np.linspace(new_lower[1], new_upper[1], 300)
+      )
+
+      grid = np.column_stack((xx.ravel(), yy.ravel()))
+
+      # retrieve the trained MLP
+      mlp_model = results_2[name]["MLP"]
+      weights = mlp_model["weights"]
+
+      w_h = weights["hidden"]
+      w_o = weights["output"]
+
+      mlp_output, _, _, _ = mlp_forward(grid, w_h, w_o)
+      mlp_surface = mlp_output.reshape(xx.shape)
+
+      # retrieve the trained SMO K2
+      smo_model = results_2[name]["K2"]
+
+      alpha = np.asarray(smo_model["alpha"]).ravel()
+      bias = smo_model["bias"]
+
+      smo_output = getDecisionFunction(
+          grid, X, y, kernel2, alpha, bias
+      )
+
+      smo_surface = smo_output.reshape(xx.shape)
+
+      # MLP surface
+      ax = axes[row, 0]
+
+      cf = ax.contourf(
+          xx, yy, mlp_surface,
+          levels=np.linspace(0, 1, 21),
+          cmap="coolwarm"
+      )
+
+      ax.contour(
+          xx, yy, mlp_surface,
+          levels=[0.5],
+          colors="black"
+      )
+
+      fig.colorbar(cf, ax=ax)
+      ax.set_title(f"{name} - MLP H=8")
+
+      # SMO surface
+      ax = axes[row, 1]
+
+      limit = np.max(np.abs(smo_surface))
+
+      cf = ax.contourf(
+          xx, yy, smo_surface,
+          levels=np.linspace(-limit, limit, 21),
+          cmap="coolwarm"
+      )
+
+      ax.contour(
+          xx, yy, smo_surface,
+          levels=[-1, 0, 1],
+          colors="black",
+          linestyles=["--", "-", "--"]
+      )
+
+      # circle support vectors
+      sv = alpha > 1e-6
+
+      ax.scatter(
+          X[sv, 0], X[sv, 1],
+          facecolors="none",
+          edgecolors="black",
+          s=90,
+          label="Support vectors"
+      )
+
+      fig.colorbar(cf, ax=ax)
+      ax.set_title(f"{name} - SMO K2")
+
+      # same plotting settings for both models
+      for ax in axes[row]:
+
+          ax.scatter(
+              X[y == -1, 0], X[y == -1, 1],
+              c="blue", s=15, label="-1"
+          )
+
+          ax.scatter(
+              X[y == 1, 0], X[y == 1, 1],
+              c="red", s=15, label="+1"
+          )
+
+          # show original data region
+          ax.plot(
+              [lower[0], upper[0], upper[0],
+               lower[0], lower[0]],
+              [lower[1], lower[1], upper[1],
+               upper[1], lower[1]],
+              color="black",
+              linestyle=":",
+              label="Original data region"
+          )
+
+          ax.set_xlim(new_lower[0], new_upper[0])
+          ax.set_ylim(new_lower[1], new_upper[1])
+          ax.set_aspect("equal")
+          ax.set_xlabel("X1")
+          ax.set_ylabel("X2")
+          ax.legend(fontsize=8)
+
+      # numerical evidence for the report
+      outside = (
+          (grid[:, 0] < lower[0]) |
+          (grid[:, 0] > upper[0]) |
+          (grid[:, 1] < lower[1]) |
+          (grid[:, 1] > upper[1])
+      )
+
+      far_mlp = mlp_output.ravel()[outside]
+      far_smo = smo_output.ravel()[outside]
+
+      print(f"\nProblem 3(a) - {name}")
+
+      print("MLP outside data region:")
+      print("Minimum output:", far_mlp.min())
+      print("Maximum output:", far_mlp.max())
+
+      print("SMO outside data region:")
+      print("Minimum decision value:", far_smo.min())
+      print("Maximum decision value:", far_smo.max())
+
+      print("Number of support vectors:", np.sum(sv))
+      print("SMO margin:", smo_model["margin"])
+
+  fig.suptitle(
+      "Problem 3(a) - Far from the Data",
+      fontsize=18
+  )
+
+  fig.tight_layout()
+
+  fig.savefig(
+      "Problem3a_Far_From_Data.png",
+      dpi=200,
+      bbox_inches="tight"
+  )
+
+  plt.close(fig)
+
+  print("\nProblem 3(a) completed.")
 
   rng = np.random.default_rng(42)
 
